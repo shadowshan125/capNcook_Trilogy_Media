@@ -15,20 +15,23 @@ body {
     font-family: "Proto Mono", monospace;
     text-align: center;
     display: flex;
+    flex-direction: column;
     justify-content: center;
     align-items: center;
-
+    min-height: 100vh;
 }
 
 .navbar {
     background-color:  rgb(0, 0, 0);
     position: absolute;
-    top: 20px;  
-    left: 50; 
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
     padding: 10px 0px;
     border-radius: 15px;
     box-shadow: rgba(0, 0, 0, 0.35) 0px 5px 15px;
     font-size: 0.7vw;
+    white-space: nowrap;
 }
 
 .navbar-buttons {
@@ -57,11 +60,21 @@ body {
     border-radius: 15px;
 }
 
+.trilogy {
+    margin-top: 90px;
+    margin-bottom: 10px;
+}
+
+.trilogy img {
+    width: clamp(200px, 35vw, 500px);
+    height: auto;
+}
+
 form {
     display: flex;
     flex-direction: column;
     align-items: center;
-    margin: 7% 0 0 0;
+    margin: 0;
 }
 
 .search-container {
@@ -456,8 +469,12 @@ select:hover{
         right: -30px;
     }
 
+    .trilogy {
+        margin-top: 70px;
+    }
+
     form{
-        margin: 10% 0 0 0;
+        margin: 0;
         transform: scale(0.5);
         transition: transform 0.3s ease;
     }
@@ -484,6 +501,10 @@ select:hover{
         font-size: 1vw;
     }
 
+    .tor-status {
+        font-size: 1.4vw;
+    }
+
     .link-container{
         font-size: 1.2vw;
         transform: scale(0.7);
@@ -492,3 +513,31 @@ select:hover{
         margin: 0% 0 20px 0;
     } 
   }
+.result-desc { color: #ccc; font-size: 0.85em; }
+.result-url { color: #aaa; font-size: 0.75em; word-break: break-all; }
+
+.tor-status-bar {
+    margin-bottom: 10px;
+    text-align: center;
+}
+
+.tor-status {
+    display: inline-block;
+    font-family: "Proto Mono", monospace;
+    font-size: 0.65vw;
+    padding: 4px 14px;
+    border-radius: 20px;
+    letter-spacing: 1px;
+}
+
+.tor-up {
+    background-color: rgba(0, 180, 0, 0.15);
+    color: #00e000;
+    border: 1px solid rgba(0, 220, 0, 0.5);
+}
+
+.tor-down {
+    background-color: rgba(220, 60, 0, 0.15);
+    color: #ff7040;
+    border: 1px solid rgba(255, 100, 40, 0.5);
+}

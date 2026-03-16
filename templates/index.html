@@ -72,6 +72,13 @@
         </div>
     </form> -->
     <form action="/search" method="POST">
+        <div class="tor-status-bar">
+            {% if tor_available %}
+            <span class="tor-status tor-up">&#9679; Tor: Connected</span>
+            {% else %}
+            <span class="tor-status tor-down">&#9679; Tor: Offline &mdash; .onion engines disabled</span>
+            {% endif %}
+        </div>
         <div class="search-container">
             <input type="text" id="keywords" name="keywords" placeholder="Search with TOR" required>
             <button type="submit" class="search-button">
@@ -79,11 +86,12 @@
             </button>
             <div class="search_select">
                 <select name="search_engine" id="search_engine">
+                    <option value="all">All Engines</option>
                     <option value="ahmia">ahmia</option>
                     <option value="excavator">excavator</option>
-                    <option vlaue="torch">torch</option>
+                    <option value="torch">torch</option>
                     <option value="deepsearch">deepsearch</option>
-                    <option vlaue="underdir">underdir</option>
+                    <option value="underdir">underdir</option>
                     <option value="onionland">onionland</option>
                     <option value="grams">grams</option>
                 </select>
@@ -94,8 +102,15 @@
     <div class="link-container">
         <ul>
             {% for domain in domain_links %}
-            <li><a href="{{ 'http://' + domain.link.split('//')[-1] if domain.link.startswith('http://') or domain.link.startswith('https://') else domain.link }}.ly"
-                    target="_blank">{{ domain.title }}</a></li>
+            <li>
+                <a href="{{ domain.link }}" target="_blank">{{ domain.title }}</a>
+                {% if domain.description %}
+                <span class="result-desc"> — {{ domain.description }}</span>
+                {% endif %}
+                {% if domain.title != domain.link %}
+                <br><span class="result-url">{{ domain.link }}</span>
+                {% endif %}
+            </li>
             {% if loop.index == 7 %}
         </ul>
         <ul>

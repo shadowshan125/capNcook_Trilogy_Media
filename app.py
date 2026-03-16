@@ -7,6 +7,8 @@ from termcolor import colored
 import requests
 import subprocess
 import json
+import re
+import socket
 import urllib.parse
 from time import sleep
 from bs4 import BeautifulSoup
@@ -16,10 +18,23 @@ from stem.control import Controller
 
 load_dotenv()
 
+def is_tor_available():
+    """Return True if the Tor SOCKS proxy is reachable on 127.0.0.1:9050."""
+    try:
+        s = socket.create_connection(('127.0.0.1', 9050), timeout=2)
+        s.close()
+        return True
+    except OSError:
+        return False
+
 # Really ignore this, I regret not deleting this - Hoodie
 # os.system('curl --socks5 localhost:9050 --socks5-hostname localhost:9050 -s https://check.torproject.org/ | cat | grep -m 1 Congratulations | xargs')
 # print("\n")
-os.system("echo 'hidden service ->' $(sudo cat /var/lib/tor/capNcook/hostname)")
+# os.system("echo 'hidden service ->' $(sudo cat /var/lib/tor/capNcook/hostname)")  # Linux-only
+
+# Ensure domains.txt exists so features don't crash before first search
+if not os.path.exists('domains.txt'):
+    open('domains.txt', 'w').close()
 
 app = Flask(__name__, static_url_path='/static', template_folder='templates')
 
@@ -27,62 +42,70 @@ def get_last_entry_exit_relay():
     entry_node = {}
     exit_node = {}
 
-    with Controller.from_port(port=9051) as controller:
-        try:
-            controller.authenticate()
-            controller.signal("NEWNYM")
+    if not is_tor_available():
+        return entry_node, exit_node
 
-            last_circuit = None
+    try:
+        with Controller.from_port(port=9051) as controller:
+            try:
+                controller.authenticate()
+                controller.signal("NEWNYM")
 
-            for circ in controller.get_circuits():
-                if circ.status != CircStatus.BUILT:
-                    continue
+                last_circuit = None
 
-                last_circuit = circ
+                for circ in controller.get_circuits():
+                    if circ.status != CircStatus.BUILT:
+                        continue
 
-            if last_circuit:
-                # Extract information about the entry node
-                entry_fp, entry_nickname = last_circuit.path[0]
-                entry_desc = controller.get_network_status(entry_fp, None)
-                entry_address = entry_desc.address if entry_desc else 'unknown'
+                    last_circuit = circ
 
-                entry_node = {
-                    "fingerprint": entry_fp,
-                    "nickname": entry_nickname,
-                    "address": entry_address
-                }
+                if last_circuit:
+                    # Extract information about the entry node
+                    entry_fp, entry_nickname = last_circuit.path[0]
+                    entry_desc = controller.get_network_status(entry_fp, None)
+                    entry_address = entry_desc.address if entry_desc else 'unknown'
 
-                # Extract information about the exit node
-                exit_fp, exit_nickname = last_circuit.path[-1]
-                exit_desc = controller.get_network_status(exit_fp, None)
-                exit_address = exit_desc.address if exit_desc else 'unknown'
+                    entry_node = {
+                        "fingerprint": entry_fp,
+                        "nickname": entry_nickname,
+                        "address": entry_address
+                    }
 
-                exit_node = {
-                    "fingerprint": exit_fp,
-                    "nickname": exit_nickname,
-                    "address": exit_address
-                }
+                    # Extract information about the exit node
+                    exit_fp, exit_nickname = last_circuit.path[-1]
+                    exit_desc = controller.get_network_status(exit_fp, None)
+                    exit_address = exit_desc.address if exit_desc else 'unknown'
 
-                print(f"Circuit Information:")
-                print(f"Entry Node\n fingerprint: {entry_fp}\n nickname: {entry_nickname}\n address: {entry_address}")
-                print(f"Exit Node\n fingerprint: {exit_fp}\n nickname: {exit_nickname}\n address: {exit_address}")
-                print("=" * 50)
+                    exit_node = {
+                        "fingerprint": exit_fp,
+                        "nickname": exit_nickname,
+                        "address": exit_address
+                    }
 
-                if entry_fp == exit_fp:
-                    # Entry and exit nodes are the same, flush circuits and rebuild
-                    print("Entry and exit nodes are the same. Rebuilding circuits...")
-                    controller.signal("NEWNYM")
-                    print("All circuits have been flushed and rebuilt!")
+                    print(f"Circuit Information:")
+                    print(f"Entry Node\n fingerprint: {entry_fp}\n nickname: {entry_nickname}\n address: {entry_address}")
+                    print(f"Exit Node\n fingerprint: {exit_fp}\n nickname: {exit_nickname}\n address: {exit_address}")
+                    print("=" * 50)
 
-        except Exception as e:
-            print(f"An error occurred: {e}")
+                    if entry_fp == exit_fp:
+                        # Entry and exit nodes are the same, flush circuits and rebuild
+                        print("Entry and exit nodes are the same. Rebuilding circuits...")
+                        controller.signal("NEWNYM")
+                        print("All circuits have been flushed and rebuilt!")
+
+            except Exception as e:
+                print(f"An error occurred: {e}")
+
+    except Exception as e:
+        print(f"Tor controller not available: {e}")
 
     return entry_node, exit_node
 
 @app.route("/")
 def index():
-    entry_node, exit_node = get_last_entry_exit_relay()
-    return render_template("index.html", entry_node=entry_node, exit_node=exit_node)
+    tor_up = is_tor_available()
+    entry_node, exit_node = get_last_entry_exit_relay() if tor_up else ({}, {})
+    return render_template("index.html", entry_node=entry_node, exit_node=exit_node, tor_available=tor_up)
 
 @app.route('/onion_check', methods=['GET', 'POST'])
 def onion_check():
@@ -123,13 +146,15 @@ def check_domain(url, proxies):
     status_code = 'N/A'
 
     try:
-        data = requests.get(url, proxies=proxies)
+        data = requests.get(url, proxies=proxies, timeout=15, allow_redirects=True)
     except:
         data = 'error'
 
     if data != 'error':
         status = 'Active'
         status_code = data.status_code
+        response_time = round(data.elapsed.total_seconds(), 2)
+        final_url = data.url
         soup = BeautifulSoup(data.text, 'html.parser')
         page_title = str(soup.title)
         page_title = page_title.replace('<title>', '')
@@ -138,8 +163,10 @@ def check_domain(url, proxies):
         page_description = meta_description.get("content") if meta_description else 'N/A'
 
         result['url'] = url
+        result['final_url'] = final_url
         result['status'] = 'Active'
         result['status_code'] = data.status_code
+        result['response_time'] = response_time
         result['page_title'] = page_title
         result['page_description'] = page_description
 
@@ -149,8 +176,10 @@ def check_domain(url, proxies):
         page_title = 'NA'
         page_description = 'NA'
         result['url'] = url
+        result['final_url'] = url
         result['status'] = 'Inactive'
         result['status_code'] = 'NA'
+        result['response_time'] = 'N/A'
         result['page_title'] = 'NA'
         result['page_description'] = 'NA'
 
@@ -165,16 +194,19 @@ def recon():
     if request.method == 'POST':
         # The "Run" button has been clicked; execute the backend code
         def run_whois(onion_link, index):
-            command = f"sleep 0.5s; whois -h torwhois.com {onion_link} | tee recon_output/recon{index}.txt"
-            result = subprocess.run(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.5)
+            command = ["whois", "-h", "torwhois.com", onion_link]
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-            if result.returncode == 0:  
+            if result.returncode == 0:
                 output_lines = result.stdout.splitlines()
                 output_lines = output_lines[:-3]
                 output = '\n'.join(output_lines)
-
             else:
                 output = f"Error: {result.stderr}"
+
+            with open(f'recon_output/recon{index}.txt', 'w') as f:
+                f.write(output)
 
             return output
 
@@ -317,107 +349,145 @@ def run_feroxbuster(onion_link, index):
 
     return filtered_output
 
+SEARCH_ENGINES = {
+    "ahmia":      {"url": "https://ahmia.fi/search/?q={}", "tor": False},
+    "excavator":  {"url": "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/search/{}", "tor": True},
+    "torch":      {"url": "http://torchdeedp3i2jigzjdmfpn5ttjhthh5wbmda2rr3jvqjg5p77c54dqd.onion/search?query={}", "tor": True},
+    "deepsearch": {"url": "http://search7tdrcvri22rieiwgi5g46qnwsesvnubqav2xakhezv4hjzkkad.onion/result.php?search={}", "tor": True},
+    "underdir":   {"url": "http://underdiriled6lvdfgiw4e5urfofuslnz7ewictzf76h4qb73fxbsxad.onion/?search={}", "tor": True},
+    "onionland":  {"url": "https://onionland.io/search?q={}", "tor": False},
+    "grams":      {"url": "http://grams64rarzrk7rzdaz2fpb7lehcyi7zrrf5kd6w2uoamp7jw2aq6vyd.onion/search?key={}", "tor": True},
+}
+
+_BLOCKED_DOMAINS = {
+    "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion",
+    "http://ccjbylumupbwqj6ucfjpo72o4dw5rs4blby24l3qtf33we3kx5zpk7yd.onion",
+    "http://4qmgm3znqd2m6foedblw4llbz3vg6eosnwjzx23wlmahuf6e2dsiqmad.onion",
+}
+
+_TOR_PROXIES = {
+    'http': 'socks5h://127.0.0.1:9050',
+    'https': 'socks5h://127.0.0.1:9050',
+}
+
+_ONION_RE = re.compile(r'https?://[^\s"\'<>]+\.onion')
+
+
+def _query_ahmia(search_url):
+    """Fetch Ahmia and return list of {title, description, link} dicts."""
+    results = []
+    try:
+        resp = requests.get(search_url, timeout=30, headers={'User-Agent': 'Mozilla/5.0'})
+        soup = BeautifulSoup(resp.text, 'html.parser')
+        for item in soup.select('li.result'):
+            a_tag = item.select_one('h4 a') or item.select_one('a')
+            if not a_tag:
+                continue
+            href = a_tag.get('href', '')
+            onion_match = _ONION_RE.search(href) or _ONION_RE.search(str(item))
+            if not onion_match:
+                continue
+            link = urllib.parse.urlparse(onion_match.group(0))
+            base = f"{link.scheme}://{link.netloc}"
+            if base in _BLOCKED_DOMAINS:
+                continue
+            title = a_tag.get_text(strip=True) or base
+            desc_tag = item.select_one('p')
+            description = desc_tag.get_text(strip=True) if desc_tag else ''
+            results.append({'title': title, 'description': description, 'link': base})
+    except Exception as e:
+        print(f"ahmia query failed: {e}")
+    return results
+
+
+def _query_engine_generic(engine_name, search_url, use_tor):
+    """Fetch any engine and return list of {title, description, link} dicts (URL-only, no rich parsing)."""
+    results = []
+    try:
+        proxy_cfg = _TOR_PROXIES if use_tor else None
+        resp = requests.get(search_url, proxies=proxy_cfg, timeout=30,
+                            headers={'User-Agent': 'Mozilla/5.0'})
+        seen = set()
+        for lnk in _ONION_RE.findall(resp.text):
+            parts = urllib.parse.urlparse(lnk)
+            base = f"{parts.scheme}://{parts.netloc}"
+            if base not in seen and base not in _BLOCKED_DOMAINS:
+                seen.add(base)
+                results.append({'title': base, 'description': '', 'link': base})
+    except Exception as e:
+        print(f"{engine_name} query failed: {e}")
+    return results
+
+
 @app.route("/search", methods=["GET", "POST"])
 def search():
-    entry_node, exit_node = get_last_entry_exit_relay()
+    tor_up = is_tor_available()
+    entry_node, exit_node = get_last_entry_exit_relay() if tor_up else ({}, {})
     keywords = request.form.get("keywords")
-    selected_engine = request.form.get("search_engine")
-    
+
     if keywords is None:
         message = "capNcook|"
-        return render_template("index.html", entry_node=entry_node, exit_node=exit_node, message=message)
-    
-    # return {
-        #     'pub_ip': pub_ip,
-        #     'anon_ip': anon_ip,
-        #     'message': 'No search input provided in the request.',
-        #     'domain_links': []
-        # }
+        return render_template("index.html", entry_node=entry_node, exit_node=exit_node,
+                               tor_available=tor_up, message=message)
 
     encoded_keywords = urllib.parse.quote(keywords.encode("utf-8"))
-    
-    search_engines = {
-        "ahmia": "https://ahmia.fi/search/?q={}",
-        "excavator": "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion/search/{}",
-        "torch": "http://torchdeedp3i2jigzjdmfpn5ttjhthh5wbmda2rr3jvqjg5p77c54dqd.onion/search?query={}",
-        "deepsearch": "http://search7tdrcvri22rieiwgi5g46qnwsesvnubqav2xakhezv4hjzkkad.onion/result.php?search={}",
-        "underdir": "http://underdiriled6lvdfgiw4e5urfofuslnz7ewictzf76h4qb73fxbsxad.onion/?search={}",
-        "onionland": "https://onionland.io/search?q={}",
-        "grams": "http://grams64rarzrk7rzdaz2fpb7lehcyi7zrrf5kd6w2uoamp7jw2aq6vyd.onion/search?key={}"
+
+    # Filter engines: skip Tor-only engines when Tor is not running
+    selected_engine = request.form.get("search_engine", "all")
+    engines_to_query = {
+        name: cfg for name, cfg in SEARCH_ENGINES.items()
+        if (selected_engine in ("all", name)) and (not cfg["tor"] or tor_up)
     }
-    
-    print(colored(f"\nSelected search engine: {selected_engine}", "cyan"))
 
-    excavator_engine = "http://2fd6cemt4gmccflhm6imvdfvli3nf7zn6rfrwpsy7uhxrgbypvwf5fad.onion"
-    disgust_1 = "http://ccjbylumupbwqj6ucfjpo72o4dw5rs4blby24l3qtf33we3kx5zpk7yd.onion"
-    disgust_2 = "http://4qmgm3znqd2m6foedblw4llbz3vg6eosnwjzx23wlmahuf6e2dsiqmad.onion"
-    
-    if selected_engine not in search_engines:
-        selected_engine = "ahmia"
-        return "Invalid search engine selected, setting default to ahmia."
-    
-    search_url = search_engines[selected_engine].format(encoded_keywords)
-    print(search_url)
-    
-    print(colored("[+] Searching for top domains... \n", "yellow"))
+    # If the selected engine requires Tor and Tor is down, fall back to clearnet engines
+    tor_fallback = False
+    if not engines_to_query:
+        engines_to_query = {
+            name: cfg for name, cfg in SEARCH_ENGINES.items()
+            if not cfg["tor"]
+        }
+        tor_fallback = True
+        print(colored(f"[!] '{selected_engine}' requires Tor (offline) — falling back to clearnet engines\n", "red"))
+    elif not tor_up:
+        print(colored("[!] Tor not available — skipping .onion engines\n", "red"))
 
-    encoded_keywords = urllib.parse.quote(keywords.encode("utf-8"))
+    print(colored("[+] Searching engines in parallel... \n", "yellow"))
 
-    if selected_engine == "ahmia":
-        search = f"curl -s '{search_url}' | grep -oE 'http[s]?://[^/]+\.onion' 2>/dev/null | head -n 20 | uniq > domains.txt 2>/dev/null"
-    elif selected_engine == "excavator":
-        excavator_search = f'curl -x socks5h://localhost:9050 -s "{search_url}" | grep -A 400 "<h6>SEARCH RESULTS</h6>" | grep -v "{excavator_engine}" | grep -v "{disgust_1}" | grep -v "{disgust_2}" | grep -oE "http[s]?://[^/]+\.onion" | head -n 15 > domains.txt 2>/dev/null'
-        search = excavator_search
-    elif selected_engine == "torch":
-        search = f'curl -x socks5h://localhost:9050 -s "{search_url}" | grep -A 800 "Your search" | grep -v "http://tordexu73joywapk2txdr54jed4imqledpcvcuf75qsas2gwdgksvnyd.onion" | grep -oE "http[s]?://[^/]+\.onion" 2>/dev/null | uniq -u | head -n 15 > domains.txt 2>/dev/null'
-    elif selected_engine == "deepsearch":
-        # search = f'curl -x socks5h://localhost:9050 -s "{search_url}" | grep -A 800 "Last seen" | grep -oE "http[s]?://[^/]+\.onion" 2>/dev/null | uniq -u | awk \"{{print $1}}\" | sed -e "s/\'.*//g" | head -n 15 > domains.txt 2>/dev/null'
-        search = f'curl -x socks5h://localhost:9050 -s "{search_url}" | grep -oE "http[s]?://[^/]+\.onion" 2>/dev/null | head -n 40 | uniq > domains.txt 2>/dev/null'
-    elif selected_engine == "underdir":
-        search = f'curl -x socks5h://localhost:9050 -s "{search_url}" | grep -oE "http[s]?://[^/]+\.onion" 2>/dev/null | head -n 20 > domains.txt 2>/dev/null'
-    elif selected_engine == "onionland":
-        search = f'curl -s "{search_url}" | grep -oE "http[s]?://[^/]+\.onion" 2>/dev/null | head -n 40 | uniq > domains.txt 2>/dev/null'
-    elif selected_engine == "grams":
-        search = f'curl -x socks5h://localhost:9050 -s "{search_url}" | grep -A 800 "<ul>" | grep -oE "http[s]?://[^/]+\.onion" 2>/dev/null | head -n 15 > domains.txt 2>/dev/null'
+    def query_one(engine_name, cfg):
+        url = cfg["url"].format(encoded_keywords)
+        if engine_name == "ahmia":
+            return _query_ahmia(url)
+        return _query_engine_generic(engine_name, url, cfg["tor"])
+
+    all_results = []
+    seen_domains = set()
+
+    with ThreadPoolExecutor(max_workers=max(len(engines_to_query), 1)) as executor:
+        futures = {executor.submit(query_one, name, cfg): name for name, cfg in engines_to_query.items()}
+        for future in as_completed(futures):
+            for item in future.result():
+                domain = item['link']
+                if domain not in seen_domains:
+                    seen_domains.add(domain)
+                    all_results.append(item)
+
+    # Persist plain domains for other tools
+    with open('domains.txt', 'w') as f:
+        f.write('\n'.join(r['link'] for r in all_results) + ('\n' if all_results else ''))
+
+    print(colored(f"[-] Done! Found {len(all_results)} unique domains.", "blue"))
+
+    if tor_fallback:
+        message = f"Domains Listed for {keywords} (Tor offline — showing clearnet results only)|"
     else:
-        search = "echo 'y0u n00b'"
-
-    os.system(search)
-
-    print(colored("[-] Done!", "blue"))
-
-    with open('domains.txt', 'r') as file:
-        links = file.readlines()        
-
-    domain_links = [{'title': link.strip(), 'link': 'http://' + link.strip()} for link in links]
-
-    message = f"Domains Listed for {keywords}|"
-    
-    return render_template("index.html", entry_node=entry_node, exit_node=exit_node, message=message, domain_links=domain_links)
+        message = f"Domains Listed for {keywords}|"
+    return render_template("index.html", entry_node=entry_node, exit_node=exit_node,
+                           tor_available=tor_up, message=message, domain_links=all_results)
 
 @app.route('/run', methods=['POST'])
 def run():
-    referrer = request.referrer  # Get the referrer URL to determine the calling route
-
-    if "/onion_check" in referrer:
-        # Execute the onion_check backend code
-        results = onion_check_backend()
-        return render_template("onion_check.html", results=results)
-    elif "/recon" in referrer:
-        # Execute the recon backend code
-        results = recon_backend()
-        return render_template("recon.html", recon_outputs=recon_outputs)
-    elif "/headers" in referrer:
-        # Execute the headers backend code
-        results = headers_backend()
-        return render_template("headers.html", domains=domains)
-    elif "/enumeration" in referrer:
-        # Execute the enumeration backend code
-        results = enumeration_backend()
-        return render_template("enumeration.html", enumeration_outputs=enumeration_outputs)
-
-    # Handle the case where the referrer doesn't match any known route
-    return redirect(request.referrer)
+    # Legacy route — forms now POST directly to their own routes.
+    return redirect(request.referrer or url_for('index'))
 
 @app.route('/refresh/<functionality>', methods=['GET'])
 def refresh(functionality):
